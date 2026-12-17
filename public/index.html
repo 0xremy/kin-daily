@@ -25,14 +25,23 @@
         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
         line-height: 1.45;
       }
-      .wrap { max-width: 860px; margin: 0 auto; display: grid; gap: 16px; }
+      .wrap { max-width: 1400px; margin: 0 auto; display: grid; gap: 16px; }
       h1 { font-size: 1.35rem; margin: 0; }
-      .sub { color: var(--muted); font-size: 0.9rem; margin: 0; }
+      .sub { color: var(--muted); font-size: 0.9rem; margin: 4px 0 0; }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+        gap: 16px;
+        align-items: start;
+      }
+      .col { display: grid; gap: 16px; min-width: 0; }
+      .logsCol { position: sticky; top: 16px; }
       .card {
         background: var(--card);
         border: 1px solid var(--line);
         border-radius: 10px;
         padding: 16px;
+        min-width: 0;
       }
       .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
       .between { justify-content: space-between; }
@@ -49,7 +58,17 @@
       }
       button.start { background: var(--green); }
       button.stop { background: var(--red); }
+      button.small { padding: 8px 12px; font-size: 0.85rem; }
       button:disabled { background: #3a404d; color: #8b93a3; cursor: not-allowed; }
+      input[type="number"] {
+        background: #0b0d11;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--text);
+        padding: 8px 10px;
+        font-size: 0.9rem;
+        width: 110px;
+      }
       .pill {
         display: inline-block;
         padding: 3px 10px;
@@ -71,6 +90,17 @@
         font-size: 0.9rem;
         display: none;
       }
+      .intervalRow {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+        font-size: 0.9rem;
+      }
+      .intervalRow label { color: var(--muted); }
       .tasks { display: grid; gap: 10px; margin-top: 12px; }
       .task {
         display: flex;
@@ -88,18 +118,55 @@
         border: 1px solid var(--line);
         border-radius: 8px;
         padding: 12px;
-        height: 340px;
+        height: calc(100vh - 210px);
+        min-height: 360px;
         overflow: auto;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 0.78rem;
         white-space: pre-wrap;
         word-break: break-word;
         color: #c7cedb;
-        margin: 0;
+        margin: 8px 0 0;
       }
       .msg { color: var(--red); font-size: 0.9rem; min-height: 1.2em; margin: 8px 0 0; }
+      .okMsg { color: var(--green); }
       h2 { font-size: 1rem; margin: 0 0 4px; }
-      @media (max-width: 520px) {
+      .tableWrap {
+        margin-top: 10px;
+        overflow: auto;
+        max-height: 560px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+      th, td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: #1c2029;
+        color: var(--muted);
+        font-weight: 600;
+        z-index: 1;
+      }
+      td.num, th.num { text-align: right; }
+      td.mid, th.mid { text-align: center; }
+      tr:last-child td { border-bottom: 0; }
+      tr.fail td { background: rgba(231, 76, 60, 0.07); }
+      .ok { color: var(--green); font-weight: 600; }
+      .bad { color: var(--red); font-weight: 600; }
+      .pend { color: var(--muted); }
+      .run { color: var(--blue); font-weight: 600; }
+      td.err { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+      .empty { color: var(--muted); font-size: 0.85rem; padding: 14px; text-align: center; }
+      @media (max-width: 900px) {
+        .layout { grid-template-columns: 1fr; }
+        .logsCol { position: static; }
+        .logs { height: 340px; min-height: 240px; }
         .task { flex-direction: column; align-items: stretch; }
         .task button { width: 100%; }
       }
@@ -109,76 +176,127 @@
     <div class="wrap">
       <header>
         <h1>Kin Waitlist Runner</h1>
-        <p class="sub">Accounts from Google Sheets. Loop does check-in + X tasks every 12 hours.</p>
+        <p class="sub">Accounts from Google Sheets. Tokens refresh automatically and save back to the sheet.</p>
       </header>
 
       <div id="warn" class="warnbox">GOOGLE_SHEET_URL is not set. Add the Google Sheet link and credentials in Render, then restart.</div>
 
-      <section class="card">
-        <div class="row between">
-          <div class="grow">
-            <h2>Daily loop</h2>
-            <div id="loopState" class="pill">loading...</div>
-            <div id="loopNext" class="hint">check-in + X tasks (share, like, repost, comment, follow) every 12 hours</div>
-          </div>
-          <button id="loopBtn" type="button">...</button>
-        </div>
-        <div id="msg" class="msg"></div>
-      </section>
+      <div class="layout">
+        <main class="col">
+          <section class="card">
+            <div class="row between">
+              <div class="grow">
+                <h2>Daily loop</h2>
+                <div id="loopState" class="pill">loading...</div>
+                <div id="loopNext" class="hint">check-in + X tasks</div>
+              </div>
+              <button id="loopBtn" type="button">...</button>
+            </div>
+            <div class="intervalRow">
+              <label for="intervalInput">Loop interval (minutes):</label>
+              <input id="intervalInput" type="number" min="1" step="1" value="720" />
+              <button id="intervalBtn" class="small" type="button">Save interval</button>
+              <span id="intervalHint" class="hint" style="margin: 0"></span>
+            </div>
+            <div id="msg" class="msg"></div>
+          </section>
 
-      <section class="card">
-        <h2>Single tasks</h2>
-        <p class="hint">Only available when the loop is off. One task at a time.</p>
-        <div class="tasks" id="tasks">
-          <div class="task" data-task="x">
-            <div class="grow">
-              <strong>Follow X</strong>
-              <small>Full X mission: share on X, like, repost, comment, follow.</small>
+          <section class="card">
+            <h2>Single tasks</h2>
+            <p class="hint">Only available when the loop is off. One task at a time. Starting one clears the logs and wallet table.</p>
+            <div class="tasks" id="tasks">
+              <div class="task" data-task="x">
+                <div class="grow">
+                  <strong>Follow X</strong>
+                  <small>Full X mission: share on X, like, repost, comment, follow.</small>
+                </div>
+                <button type="button" data-start="x">Start</button>
+              </div>
+              <div class="task" data-task="telegram">
+                <div class="grow">
+                  <strong>Join Telegram</strong>
+                  <small>Complete the Telegram task for each account.</small>
+                </div>
+                <button type="button" data-start="telegram">Start</button>
+              </div>
+              <div class="task" data-task="youtube">
+                <div class="grow">
+                  <strong>Subscribe YouTube</strong>
+                  <small>Complete the YouTube task for each account.</small>
+                </div>
+                <button type="button" data-start="youtube">Start</button>
+              </div>
             </div>
-            <button type="button" data-start="x">Start</button>
-          </div>
-          <div class="task" data-task="telegram">
-            <div class="grow">
-              <strong>Join Telegram</strong>
-              <small>Complete the Telegram task for each account.</small>
-            </div>
-            <button type="button" data-start="telegram">Start</button>
-          </div>
-          <div class="task" data-task="youtube">
-            <div class="grow">
-              <strong>Subscribe YouTube</strong>
-              <small>Complete the YouTube task for each account.</small>
-            </div>
-            <button type="button" data-start="youtube">Start</button>
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <section class="card">
-        <div class="row between">
-          <h2>Logs</h2>
-          <span class="pill" id="logCount">0</span>
-        </div>
-        <pre id="logs" class="logs"></pre>
-      </section>
+          <section class="card">
+            <div class="row between">
+              <div>
+                <h2>Wallets in this session</h2>
+                <div id="sessionInfo" class="hint" style="margin-top: 0">No session yet.</div>
+              </div>
+              <span class="pill" id="walletCount">0</span>
+            </div>
+            <div class="tableWrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Profile</th>
+                    <th class="num">Kin</th>
+                    <th class="num">Pos</th>
+                    <th class="mid" title="Telegram task">TG</th>
+                    <th class="mid" title="X task">X</th>
+                    <th class="mid" title="YouTube task">YT</th>
+                    <th class="mid" title="Check-in streak">Check-in</th>
+                    <th>Status</th>
+                    <th>Updated</th>
+                  </tr>
+                </thead>
+                <tbody id="walletBody">
+                  <tr><td colspan="9" class="empty">No wallets yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+
+        <aside class="col logsCol">
+          <section class="card">
+            <div class="row between">
+              <h2>Logs</h2>
+              <span class="pill" id="logCount">0 lines</span>
+            </div>
+            <pre id="logs" class="logs">No logs yet.</pre>
+          </section>
+        </aside>
+      </div>
     </div>
 
     <script>
       const $ = (id) => document.getElementById(id);
       const state = { status: null };
-      let lastLog = "";
+      let lastLog = null;
+      let intervalDirty = false;
 
       function fmtTime(ms) {
         if (!ms) return "-";
-        const d = new Date(ms);
-        return d.toLocaleString();
+        return new Date(ms).toLocaleTimeString();
       }
 
-      function showMsg(text) {
-        $("msg").textContent = text || "";
+      function fmtInterval(ms) {
+        const totalMin = Math.max(1, Math.round(ms / 60000));
+        const h = Math.floor(totalMin / 60);
+        const m = totalMin % 60;
+        return h ? h + "h " + m + "m" : m + "m";
       }
 
-      async function post(path, body) {
+      function showMsg(text, good) {
+        const el = $("msg");
+        el.textContent = text || "";
+        el.className = "msg" + (good ? " okMsg" : "");
+      }
+
+      async function post(path, body, goodText) {
         showMsg("");
         try {
           const res = await fetch(path, {
@@ -188,6 +306,7 @@
           });
           const data = await res.json();
           if (!data.ok) showMsg(data.error || "Action failed.");
+          else if (goodText) showMsg(goodText, true);
           await refresh();
         } catch (e) {
           showMsg("Request failed: " + e.message);
@@ -201,6 +320,17 @@
         else post("/api/loop/start");
       });
 
+      $("intervalInput").addEventListener("input", () => {
+        intervalDirty = true;
+      });
+
+      $("intervalBtn").addEventListener("click", () => {
+        const minutes = Number($("intervalInput").value);
+        post("/api/loop/interval", { minutes }, "Interval saved.").then(() => {
+          intervalDirty = false;
+        });
+      });
+
       document.querySelectorAll("[data-start]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const s = state.status;
@@ -211,19 +341,106 @@
         });
       });
 
+      function mark(v) {
+        if (v === null || v === undefined) return { text: "–", cls: "pend" };
+        return v ? { text: "✓", cls: "ok" } : { text: "✗", cls: "bad" };
+      }
+
+      function renderWallets(s) {
+        const wallets = s.wallets || [];
+        $("walletCount").textContent = wallets.length + " wallet" + (wallets.length === 1 ? "" : "s");
+
+        const info = $("sessionInfo");
+        if (s.session && s.session.type) {
+          const names = { loop: "Loop", x: "Follow X", telegram: "Join Telegram", youtube: "Subscribe YouTube" };
+          info.textContent =
+            "Session: " + (names[s.session.type] || s.session.type) +
+            " · started " + fmtTime(s.session.startedAt) +
+            (s.session.active ? " · active" : " · finished");
+        } else {
+          info.textContent = "No session yet.";
+        }
+
+        const body = $("walletBody");
+        body.textContent = "";
+        if (!wallets.length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 9;
+          td.className = "empty";
+          td.textContent = "No wallets yet. Start the loop or a task.";
+          tr.appendChild(td);
+          body.appendChild(tr);
+          return;
+        }
+
+        const okCount = wallets.filter((w) => w.status === "ok").length;
+        const failCount = wallets.filter((w) => w.status === "fail").length;
+        $("walletCount").textContent =
+          wallets.length + " wallets · OK " + okCount + (failCount ? " · FAIL " + failCount : "");
+
+        for (const w of wallets) {
+          const tr = document.createElement("tr");
+          if (w.status === "fail") tr.className = "fail";
+
+          const add = (text, cls) => {
+            const td = document.createElement("td");
+            if (cls) td.className = cls;
+            td.textContent = text;
+            tr.appendChild(td);
+            return td;
+          };
+
+          add(w.profile);
+          add(typeof w.kin === "number" ? w.kin.toFixed(2) : "–", "num");
+          add(typeof w.position === "number" ? String(w.position) : "–", "num");
+
+          for (const key of ["telegram", "x", "youtube"]) {
+            const m = mark(w[key]);
+            add(m.text, "mid " + m.cls);
+          }
+
+          const ciDone = w.checkinDone;
+          const ciText = ciDone === null || ciDone === undefined
+            ? "–"
+            : ciDone
+              ? "✓" + (w.streak ? " s" + w.streak : "")
+              : "✗";
+          add(ciText, "mid " + (ciDone ? "ok" : ciDone === false ? "bad" : "pend"));
+
+          let label = "Pending", cls = "pend";
+          if (w.status === "ok") { label = "OK"; cls = "ok"; }
+          else if (w.status === "fail") { label = "FAIL"; cls = "bad"; }
+          else if (w.status === "running") { label = "Running"; cls = "run"; }
+          const statusTd = add(w.error ? label + ": " + w.error : label, "err " + cls);
+          if (w.error) statusTd.title = w.error;
+
+          add(w.updatedAt ? fmtTime(w.updatedAt) : "–");
+          body.appendChild(tr);
+        }
+      }
+
       function render(s) {
-        // warning
         $("warn").style.display = s.sheetConfigured ? "none" : "block";
+
+        // interval input (do not overwrite while typing)
+        const intervalInput = $("intervalInput");
+        if (document.activeElement !== intervalInput && !intervalDirty) {
+          intervalInput.value = Math.round(s.loop.intervalMs / 60000);
+        }
+        $("intervalHint").textContent = "Now: every " + fmtInterval(s.loop.intervalMs);
 
         // loop
         const loopBtn = $("loopBtn");
         const loopState = $("loopState");
+        const desc = "check-in + X tasks (share, like, repost, comment, follow) every " + fmtInterval(s.loop.intervalMs);
         if (s.loop.stopping) {
           loopState.textContent = "Stopping...";
           loopState.className = "pill warn";
           loopBtn.textContent = "Please wait";
           loopBtn.className = "";
           loopBtn.disabled = true;
+          $("loopNext").textContent = "Stopping after the current account...";
         } else if (s.loop.running) {
           loopState.textContent = "Running";
           loopState.className = "pill on";
@@ -231,7 +448,7 @@
           loopBtn.className = "stop";
           loopBtn.disabled = false;
           $("loopNext").textContent = s.loop.nextRunAt
-            ? "Cycle runs now. Next cycle: " + fmtTime(s.loop.nextRunAt)
+            ? "Cycle in progress or done. Next cycle: " + fmtTime(s.loop.nextRunAt)
             : "Cycle in progress...";
         } else {
           loopState.textContent = "Stopped";
@@ -239,11 +456,7 @@
           loopBtn.textContent = "Start Loop";
           loopBtn.className = "start";
           loopBtn.disabled = Boolean(s.manual.name);
-          $("loopNext").textContent = "check-in + X tasks (share, like, repost, comment, follow) every 12 hours";
-        }
-        if (!s.loop.running && !s.loop.stopping) {
-          // reset hint only when idle
-          $("loopNext").textContent = "check-in + X tasks (share, like, repost, comment, follow) every 12 hours";
+          $("loopNext").textContent = desc;
         }
 
         // manual tasks
@@ -274,6 +487,8 @@
                 : "";
           }
         });
+
+        renderWallets(s);
 
         // logs
         const text = (s.logs || []).join("\n");

@@ -6,11 +6,12 @@ import { ProxyAgent } from "undici";
 import { createKin, parseProxy, maskProxy } from "./kin.mjs";
 import { loadAccounts, saveToken, extractSheetId } from "./sheets.mjs";
 
-const sheetId = () => extractSheetId(process.env.GOOGLE_SHEET_URL || process.env.GOOGLE_SHEET_ID || "");
-
 const PORT = Number(process.env.PORT) || 3000;
-const LOOP_INTERVAL_MS = Number(process.env.LOOP_INTERVAL_MS) || 12 * 60 * 60 * 1000;
+const DEFAULT_INTERVAL_MS = Number(process.env.LOOP_INTERVAL_MS) || 12 * 60 * 60 * 1000;
+const MIN_INTERVAL_MS = 60 * 1000; // 1 minute
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const sheetId = () => extractSheetId(process.env.GOOGLE_SHEET_URL || process.env.GOOGLE_SHEET_ID || "");
 
 // ---------- logs ----------
 const logs = [];
@@ -22,14 +23,30 @@ function log(text) {
   console.log(line);
 }
 
+function fmtInterval(ms) {
+  const totalMin = Math.max(1, Math.round(ms / 60000));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+
 // ---------- state ----------
 const loop = {
   running: false, // loop is active (waiting or running a cycle)
   cycleActive: false, // a cycle is running right now
   timer: null,
   nextRunAt: null,
+  intervalMs: DEFAULT_INTERVAL_MS,
 };
 const manual = { name: null, stopping: false };
+
+// Current session: its own logs and its own wallet table. Reset on each new run.
+const session = {
+  id: 0,
+  type: null,
+  startedAt: null,
+  wallets: new Map(), // profile -> wallet record (insertion order = sheet order)
+};
 
 const MANUAL_TASKS = {
   x: { label: "Follow X", full: "X mission (share, like, repost, comment, follow)" },
@@ -37,32 +54,101 @@ const MANUAL_TASKS = {
   youtube: { label: "Subscribe YouTube" },
 };
 
+function resetSession(type) {
+  session.id++;
+  session.type = type;
+  session.startedAt = Date.now();
+  session.wallets.clear();
+  logs.length = 0;
+  return session.id;
+}
+
+function setWallet(sid, profile, patch) {
+  if (sid !== session.id) return;
+  const prev = session.wallets.get(profile) ?? { profile };
+  session.wallets.set(profile, { ...prev, ...patch });
+}
+
+function walletPatch(acc, data, status, error = "") {
+  const d = data ?? {};
+  const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+  const done = (id) => {
+    const t = tasks.find((x) => x.id === id);
+    return t ? Boolean(t.done) : null;
+  };
+  const ci = d.checkin ?? {};
+  return {
+    proxy: maskProxy(acc.proxy),
+    status,
+    error,
+    kin: typeof d.kin === "number" ? d.kin : null,
+    position: typeof d.position === "number" ? d.position : null,
+    telegram: done("telegram"),
+    x: done("x"),
+    youtube: done("youtube"),
+    checkinDone: ci.done ?? null,
+    streak: ci.streak ?? null,
+    updatedAt: Date.now(),
+  };
+}
+
 // ---------- one pass over all accounts ----------
-async function runCycle(mode, isStopped) {
+async function runCycle(mode, isStopped, sid) {
+  const l = (text) => {
+    if (sid === session.id) log(text);
+  };
   const kin = createKin({
     flush: async (acc) => {
-      try {
-        await saveToken(acc);
-        log(`${acc.profile} | saved new token to sheet`);
-      } catch (e) {
-        log(`${acc.profile} | SAVE TOKEN FAILED | ${e.message}`);
+      // Save right away with retries: the old refresh token dies after use.
+      let lastErr;
+      for (let i = 0; i < 3; i++) {
+        try {
+          await saveToken(acc);
+          l(`${acc.profile} | saved new token to sheet`);
+          return;
+        } catch (e) {
+          lastErr = e;
+          await sleep(500);
+        }
       }
+      l(`${acc.profile} | SAVE TOKEN FAILED | ${lastErr?.message}`);
     },
   });
 
   let accounts;
   try {
-    accounts = await loadAccounts({ onLog: log });
+    accounts = await loadAccounts({ onLog: l });
   } catch (e) {
-    log(`cycle ${mode} | cannot load sheet: ${e.message}`);
+    l(`cycle ${mode} | cannot load sheet: ${e.message}`);
     return { ok: 0, fail: 0, error: e.message };
   }
   if (!accounts.length) {
-    log(`cycle ${mode} | no accounts with tokens`);
+    l(`cycle ${mode} | no accounts with tokens`);
     return { ok: 0, fail: 0 };
   }
 
-  log(`cycle ${mode} | start | accounts: ${accounts.length}`);
+  // Prefill the session table with pending rows, in sheet order.
+  if (sid === session.id) {
+    for (const acc of accounts) {
+      if (!session.wallets.has(acc.profile)) {
+        setWallet(sid, acc.profile, {
+          proxy: maskProxy(acc.proxy),
+          status: "pending",
+          error: "",
+          kin: null,
+          position: null,
+          telegram: null,
+          x: null,
+          youtube: null,
+          checkinDone: null,
+          streak: null,
+          updatedAt: null,
+        });
+      }
+    }
+  }
+
+  l(`cycle ${mode} | start | accounts: ${accounts.length}`);
   let okCount = 0;
   let failCount = 0;
   let stopped = false;
@@ -72,11 +158,14 @@ async function runCycle(mode, isStopped) {
       stopped = true;
       break;
     }
+    setWallet(sid, acc.profile, { status: "running", error: "", updatedAt: Date.now() });
     const proxyUrl = parseProxy(acc.proxy);
     acc.agent = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
     const via = maskProxy(acc.proxy);
     try {
+      // Always check the token first; refresh it automatically if expired.
       await kin.ensureToken(acc);
+      let lastData = null;
       if (mode === "loop" || mode === "x") {
         if (mode === "loop") {
           if (isStopped()) {
@@ -84,9 +173,10 @@ async function runCycle(mode, isStopped) {
             break;
           }
           const ci = await kin.checkin(acc);
+          lastData = ci.data;
           const c = ci.checkin ?? {};
-          log(
-            `${acc.profile} | checkin | proxy=${via} | http=${ci.status} | done=${c.done ?? "?"} | streak=${c.streak ?? "?"} | kin=${ci.data.kin ?? "?"}`
+          l(
+            `${acc.profile} | checkin | proxy=${via} | http=${ci.status} | done=${c.done ?? "?"} | streak=${c.streak ?? "?"} | kin=${ci.data?.kin ?? "?"}`
           );
           if (isStopped()) {
             stopped = true;
@@ -94,57 +184,67 @@ async function runCycle(mode, isStopped) {
           }
         }
         const res = await kin.runX(acc, isStopped);
+        lastData = res.data ?? lastData;
         if (res.stopped) {
-          log(`${acc.profile} | x | stopped mid-way | steps=${res.steps?.join(",") || "-"}`);
+          l(`${acc.profile} | x | stopped mid-way | steps=${res.steps?.join(",") || "-"}`);
           stopped = true;
           break;
         }
-        log(
-          `${acc.profile} | x | proxy=${via} | http=${res.status} | done=${res.done ?? "?"} | kin=${res.data.kin ?? "?"} | steps=${res.steps?.join(",") || "-"}`
+        l(
+          `${acc.profile} | x | proxy=${via} | http=${res.status} | done=${res.done ?? "?"} | kin=${res.data?.kin ?? "?"} | steps=${res.steps?.join(",") || "-"}`
         );
       } else {
         const res = await kin.claimTask(acc, mode);
-        log(
-          `${acc.profile} | ${mode} | proxy=${via} | http=${res.status} | done=${res.done ?? "?"} | kin=${res.data.kin ?? "?"}`
+        lastData = res.data;
+        l(
+          `${acc.profile} | ${mode} | proxy=${via} | http=${res.status} | done=${res.done ?? "?"} | kin=${res.data?.kin ?? "?"}`
         );
       }
       okCount++;
+      // Final wallet state for the table.
+      let me = null;
+      try {
+        me = await kin.getMe(acc);
+      } catch {}
+      setWallet(sid, acc.profile, walletPatch(acc, me ?? lastData, "ok"));
     } catch (e) {
       failCount++;
-      log(`${acc.profile} | ${mode} | FAIL | proxy=${via} | ${e.message}`);
+      l(`${acc.profile} | ${mode} | FAIL | proxy=${via} | ${e.message}`);
+      setWallet(sid, acc.profile, walletPatch(acc, null, "fail", e.message));
     } finally {
       await acc.agent?.close().catch(() => {});
     }
     await sleep(250);
   }
 
-  log(`cycle ${mode} | done | ok=${okCount} fail=${failCount}${stopped ? " | stopped early" : ""}`);
+  l(`cycle ${mode} | done | ok=${okCount} fail=${failCount}${stopped ? " | stopped early" : ""}`);
   return { ok: okCount, fail: failCount, stopped };
 }
 
-// ---------- 12h loop ----------
-async function runLoopCycle() {
-  if (!loop.running) return;
+// ---------- loop ----------
+async function runLoopCycle(sid) {
+  if (!loop.running || sid !== session.id) return;
   loop.cycleActive = true;
   loop.nextRunAt = null;
   try {
-    await runCycle("loop", () => !loop.running);
+    await runCycle("loop", () => !loop.running || sid !== session.id, sid);
   } finally {
     loop.cycleActive = false;
   }
-  if (!loop.running) return;
-  loop.nextRunAt = Date.now() + LOOP_INTERVAL_MS;
+  if (!loop.running || sid !== session.id) return;
+  loop.nextRunAt = Date.now() + loop.intervalMs;
   log(`loop | next run at ${new Date(loop.nextRunAt).toISOString().replace("T", " ").slice(0, 19)} UTC`);
-  loop.timer = setTimeout(runLoopCycle, LOOP_INTERVAL_MS);
+  loop.timer = setTimeout(() => runLoopCycle(sid), loop.intervalMs);
 }
 
 function startLoop() {
   if (loop.running) return { ok: false, error: "Loop is already running." };
   if (manual.name) return { ok: false, error: "Stop the running task first." };
   if (loop.cycleActive) return { ok: false, error: "Loop is still stopping. Wait a moment." };
+  const sid = resetSession("loop");
   loop.running = true;
   log("loop | started");
-  runLoopCycle();
+  runLoopCycle(sid);
   return { ok: true };
 }
 
@@ -158,16 +258,39 @@ function stopLoop() {
   return { ok: true };
 }
 
+function setLoopInterval(minutes) {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) {
+    return { ok: false, error: "Enter a number of minutes greater than 0." };
+  }
+  const ms = Math.max(MIN_INTERVAL_MS, Math.round(m * 60_000));
+  loop.intervalMs = ms;
+  if (loop.running && !loop.cycleActive) {
+    if (loop.timer) clearTimeout(loop.timer);
+    loop.nextRunAt = Date.now() + ms;
+    loop.timer = setTimeout(() => runLoopCycle(session.id), ms);
+    log(`loop | interval set to ${fmtInterval(ms)} | next run at ${new Date(loop.nextRunAt).toISOString().replace("T", " ").slice(0, 19)} UTC`);
+  } else {
+    log(`loop | interval set to ${fmtInterval(ms)}`);
+  }
+  return { ok: true, intervalMs: ms };
+}
+
 // ---------- manual single-task run ----------
-async function runManualTask(task) {
+async function runManualTask(task, sid) {
+  const l = (text) => {
+    if (sid === session.id) log(text);
+  };
   manual.name = task;
   manual.stopping = false;
   try {
-    await runCycle(task, () => manual.stopping || manual.name !== task);
+    await runCycle(task, () => manual.stopping || manual.name !== task || sid !== session.id, sid);
   } finally {
-    log(`task ${task} | stopped`);
-    manual.name = null;
-    manual.stopping = false;
+    l(`task ${task} | stopped`);
+    if (manual.name === task) {
+      manual.name = null;
+      manual.stopping = false;
+    }
   }
 }
 
@@ -175,8 +298,9 @@ function startManual(task) {
   if (!MANUAL_TASKS[task]) return { ok: false, error: "Unknown task." };
   if (loop.running || loop.cycleActive) return { ok: false, error: "Stop the loop before running a single task." };
   if (manual.name) return { ok: false, error: "Another task is running. Stop it first." };
+  const sid = resetSession(task);
   log(`task ${task} | started`);
-  runManualTask(task);
+  runManualTask(task, sid);
   return { ok: true };
 }
 
@@ -192,6 +316,11 @@ const app = express();
 app.use(express.json());
 app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), "public")));
 
+// Health check for uptime pings (UptimeRobot etc). Always returns 200.
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true, time: Date.now(), loop: loop.running });
+});
+
 app.get("/api/status", (req, res) => {
   res.json({
     now: Date.now(),
@@ -200,12 +329,18 @@ app.get("/api/status", (req, res) => {
       stopping: loop.cycleActive && !loop.running,
       cycleActive: loop.cycleActive,
       nextRunAt: loop.nextRunAt,
-      intervalMs: LOOP_INTERVAL_MS,
+      intervalMs: loop.intervalMs,
     },
     manual: {
       name: manual.name,
       stopping: manual.stopping,
     },
+    session: {
+      type: session.type,
+      startedAt: session.startedAt,
+      active: Boolean(loop.running || loop.cycleActive || manual.name),
+    },
+    wallets: Array.from(session.wallets.values()),
     tasks: MANUAL_TASKS,
     logs: logs.slice(-200),
     sheetConfigured: Boolean(sheetId()),
@@ -217,6 +352,9 @@ app.post("/api/loop/start", (req, res) => {
 });
 app.post("/api/loop/stop", (req, res) => {
   res.json(stopLoop());
+});
+app.post("/api/loop/interval", (req, res) => {
+  res.json(setLoopInterval(req.body?.minutes));
 });
 app.post("/api/task/start", (req, res) => {
   res.json(startManual(String(req.body?.task ?? "")));

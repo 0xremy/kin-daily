@@ -33,6 +33,7 @@ Accounts come from a Google Sheet. Tokens saved by the runner go back to the she
 
 Note: on Render's free tier the service sleeps when idle, so the loop will not run on time.
 Use an always-on instance, or ping the URL every 5-10 minutes to keep it awake.
+For pinging, use the health path: `https://<your-service>.onrender.com/health`. It always returns 200.
 
 ## Local run
 
