@@ -1,0 +1,14 @@
+{
+  "name": "kin-waitlist-runner",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "googleapis": "^191.0.0",
+    "undici": "^7.30.5",
+    "xlsx": "^0.18.5"
+  }
+}

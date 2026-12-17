@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kin Waitlist Runner</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1115;
+        --card: #171a21;
+        --line: #2a2f3a;
+        --text: #e7e9ee;
+        --muted: #9aa3b2;
+        --green: #2ecc71;
+        --red: #e74c3c;
+        --blue: #4c8dff;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        line-height: 1.45;
+      }
+      .wrap { max-width: 860px; margin: 0 auto; display: grid; gap: 16px; }
+      h1 { font-size: 1.35rem; margin: 0; }
+      .sub { color: var(--muted); font-size: 0.9rem; margin: 0; }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+      }
+      .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      .between { justify-content: space-between; }
+      .grow { flex: 1; min-width: 160px; }
+      button {
+        border: 0;
+        border-radius: 8px;
+        padding: 10px 16px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        cursor: pointer;
+        color: #fff;
+        background: var(--blue);
+      }
+      button.start { background: var(--green); }
+      button.stop { background: var(--red); }
+      button:disabled { background: #3a404d; color: #8b93a3; cursor: not-allowed; }
+      .pill {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        font-weight: 600;
+        background: #2a2f3a;
+        color: var(--muted);
+      }
+      .pill.on { background: rgba(46, 204, 113, 0.16); color: var(--green); }
+      .pill.warn { background: rgba(241, 196, 15, 0.16); color: #f1c40f; }
+      .hint { color: var(--muted); font-size: 0.85rem; margin: 8px 0 0; }
+      .warnbox {
+        border: 1px solid #7a5c12;
+        background: rgba(241, 196, 15, 0.1);
+        color: #f1c40f;
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-size: 0.9rem;
+        display: none;
+      }
+      .tasks { display: grid; gap: 10px; margin-top: 12px; }
+      .task {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .task.active { border-color: var(--green); }
+      .task small { display: block; color: var(--muted); font-size: 0.8rem; }
+      .logs {
+        background: #0b0d11;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+        height: 340px;
+        overflow: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.78rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+        color: #c7cedb;
+        margin: 0;
+      }
+      .msg { color: var(--red); font-size: 0.9rem; min-height: 1.2em; margin: 8px 0 0; }
+      h2 { font-size: 1rem; margin: 0 0 4px; }
+      @media (max-width: 520px) {
+        .task { flex-direction: column; align-items: stretch; }
+        .task button { width: 100%; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Kin Waitlist Runner</h1>
+        <p class="sub">Accounts from Google Sheets. Loop does check-in + X tasks every 12 hours.</p>
+      </header>
+
+      <div id="warn" class="warnbox">GOOGLE_SHEET_URL is not set. Add the Google Sheet link and credentials in Render, then restart.</div>
+
+      <section class="card">
+        <div class="row between">
+          <div class="grow">
+            <h2>Daily loop</h2>
+            <div id="loopState" class="pill">loading...</div>
+            <div id="loopNext" class="hint">check-in + X tasks (share, like, repost, comment, follow) every 12 hours</div>
+          </div>
+          <button id="loopBtn" type="button">...</button>
+        </div>
+        <div id="msg" class="msg"></div>
+      </section>
+
+      <section class="card">
+        <h2>Single tasks</h2>
+        <p class="hint">Only available when the loop is off. One task at a time.</p>
+        <div class="tasks" id="tasks">
+          <div class="task" data-task="x">
+            <div class="grow">
+              <strong>Follow X</strong>
+              <small>Full X mission: share on X, like, repost, comment, follow.</small>
+            </div>
+            <button type="button" data-start="x">Start</button>
+          </div>
+          <div class="task" data-task="telegram">
+            <div class="grow">
+              <strong>Join Telegram</strong>
+              <small>Complete the Telegram task for each account.</small>
+            </div>
+            <button type="button" data-start="telegram">Start</button>
+          </div>
+          <div class="task" data-task="youtube">
+            <div class="grow">
+              <strong>Subscribe YouTube</strong>
+              <small>Complete the YouTube task for each account.</small>
+            </div>
+            <button type="button" data-start="youtube">Start</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row between">
+          <h2>Logs</h2>
+          <span class="pill" id="logCount">0</span>
+        </div>
+        <pre id="logs" class="logs"></pre>
+      </section>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const state = { status: null };
+      let lastLog = "";
+
+      function fmtTime(ms) {
+        if (!ms) return "-";
+        const d = new Date(ms);
+        return d.toLocaleString();
+      }
+
+      function showMsg(text) {
+        $("msg").textContent = text || "";
+      }
+
+      async function post(path, body) {
+        showMsg("");
+        try {
+          const res = await fetch(path, {
+            method: "POST",
+            headers: body ? { "content-type": "application/json" } : undefined,
+            body: body ? JSON.stringify(body) : undefined,
+          });
+          const data = await res.json();
+          if (!data.ok) showMsg(data.error || "Action failed.");
+          await refresh();
+        } catch (e) {
+          showMsg("Request failed: " + e.message);
+        }
+      }
+
+      $("loopBtn").addEventListener("click", () => {
+        const s = state.status;
+        if (!s) return;
+        if (s.loop.running) post("/api/loop/stop");
+        else post("/api/loop/start");
+      });
+
+      document.querySelectorAll("[data-start]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const s = state.status;
+          if (!s) return;
+          const task = btn.dataset.start;
+          if (s.manual.name === task) post("/api/task/stop");
+          else post("/api/task/start", { task });
+        });
+      });
+
+      function render(s) {
+        // warning
+        $("warn").style.display = s.sheetConfigured ? "none" : "block";
+
+        // loop
+        const loopBtn = $("loopBtn");
+        const loopState = $("loopState");
+        if (s.loop.stopping) {
+          loopState.textContent = "Stopping...";
+          loopState.className = "pill warn";
+          loopBtn.textContent = "Please wait";
+          loopBtn.className = "";
+          loopBtn.disabled = true;
+        } else if (s.loop.running) {
+          loopState.textContent = "Running";
+          loopState.className = "pill on";
+          loopBtn.textContent = "Stop Loop";
+          loopBtn.className = "stop";
+          loopBtn.disabled = false;
+          $("loopNext").textContent = s.loop.nextRunAt
+            ? "Cycle runs now. Next cycle: " + fmtTime(s.loop.nextRunAt)
+            : "Cycle in progress...";
+        } else {
+          loopState.textContent = "Stopped";
+          loopState.className = "pill";
+          loopBtn.textContent = "Start Loop";
+          loopBtn.className = "start";
+          loopBtn.disabled = Boolean(s.manual.name);
+          $("loopNext").textContent = "check-in + X tasks (share, like, repost, comment, follow) every 12 hours";
+        }
+        if (!s.loop.running && !s.loop.stopping) {
+          // reset hint only when idle
+          $("loopNext").textContent = "check-in + X tasks (share, like, repost, comment, follow) every 12 hours";
+        }
+
+        // manual tasks
+        const lockedByLoop = s.loop.running || s.loop.stopping;
+        document.querySelectorAll(".task").forEach((row) => {
+          const task = row.dataset.task;
+          const btn = row.querySelector("button");
+          const active = s.manual.name === task;
+          row.classList.toggle("active", active);
+          if (active) {
+            if (s.manual.stopping) {
+              btn.textContent = "Stopping...";
+              btn.className = "";
+              btn.disabled = true;
+            } else {
+              btn.textContent = "Stop";
+              btn.className = "stop";
+              btn.disabled = false;
+            }
+          } else {
+            btn.textContent = "Start";
+            btn.className = "start";
+            btn.disabled = lockedByLoop || Boolean(s.manual.name);
+            btn.title = lockedByLoop
+              ? "Stop the loop first."
+              : s.manual.name
+                ? "Another task is running. Stop it first."
+                : "";
+          }
+        });
+
+        // logs
+        const text = (s.logs || []).join("\n");
+        if (text !== lastLog) {
+          lastLog = text;
+          const el = $("logs");
+          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          el.textContent = text || "No logs yet.";
+          if (atBottom) el.scrollTop = el.scrollHeight;
+        }
+        $("logCount").textContent = (s.logs || []).length + " lines";
+      }
+
+      async function refresh() {
+        try {
+          const res = await fetch("/api/status");
+          const s = await res.json();
+          state.status = s;
+          render(s);
+        } catch (e) {
+          $("loopState").textContent = "Server unreachable";
+          $("loopState").className = "pill warn";
+        }
+      }
+
+      refresh();
+      setInterval(refresh, 2000);
+    </script>
+  </body>
+</html>
